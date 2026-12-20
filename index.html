@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Полки — расчисти всё</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: system-ui, sans-serif;
+    background: linear-gradient(135deg, #1d2b3a, #3a2b1d);
+    min-height: 100vh; display: flex; flex-direction: column;
+    align-items: center; color: #fff; padding: 10px; user-select: none;
+  }
+  h1 { font-size: 20px; margin: 6px 0; }
+  .hud {
+    width: min(94vw, 560px); display: flex; justify-content: space-between;
+    align-items: center; flex-wrap: wrap; gap: 4px;
+    background: rgba(255,255,255,.08); border-radius: 12px;
+    padding: 8px 14px; margin-bottom: 8px; font-size: 15px;
+  }
+  .hud b { color: #ffd76a; }
+  #timer.low { color: #ff6b6b; animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+  #coins.pulse { animation: pulse .4s; }
+  @keyframes pulse { 50% { transform: scale(1.25); } }
+  .shop { width: min(94vw, 560px); display: flex; gap: 6px; margin-bottom: 8px; flex-wrap: wrap; }
+  button {
+    background: #ffd76a; color: #222; border: none; border-radius: 10px;
+    padding: 8px 12px; font-size: 14px; font-weight: 600; cursor: pointer;
+  }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: default; }
+  button.armed { outline: 3px solid #ff6b6b; background: #ffb3b3; }
+  /* ===== Полки ===== */
+  #shelves { width: min(94vw, 560px); display: flex; flex-direction: column; gap: 10px; }
+  .row {
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px;
+    background: linear-gradient(#a06a33, #7c4e22);
+    border-radius: 10px; padding: 8px;
+    box-shadow: inset 0 -6px 0 rgba(0,0,0,.25);
+  }
+  .slot {
+    aspect-ratio: 1; display: flex; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.28); border-radius: 10px;
+    font-size: clamp(20px, 6vw, 34px); cursor: pointer; transition: transform .12s;
+  }
+  .slot:hover { transform: scale(1.08); }
+  .slot.grow { animation: grow .25s; }
+  @keyframes grow { from { transform: scale(0); } }
+  .slot.pop { animation: pop .3s forwards; }
+  @keyframes pop { to { transform: scale(0); opacity: 0; } }
+  .slot.removemode { outline: 3px dashed #ff6b6b; }
+  /* ===== Лоток ===== */
+  #trayWrap {
+    margin-top: 14px; width: min(94vw, 560px);
+    background: rgba(0,0,0,.35); border: 2px solid #ffd76a;
+    border-radius: 14px; padding: 10px;
+  }
+  #tray { display: flex; gap: 6px; justify-content: center; }
+  .tslot {
+    width: clamp(40px, 11vw, 58px); aspect-ratio: 1;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(255,255,255,.1); border-radius: 10px;
+    font-size: clamp(20px, 6vw, 30px);
+  }
+  #overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,.72);
+    display: none; align-items: center; justify-content: center; z-index: 10;
+  }
+  #overlay.show { display: flex; }
+  .panel {
+    background: #3a2b1d; border: 2px solid #ffd76a; border-radius: 16px;
+    padding: 24px 28px; text-align: center; max-width: 90vw;
+    max-height: 85vh; overflow-y: auto;
+  }
+  .panel h2 { margin-bottom: 8px; }
+  .panel p { margin-bottom: 14px; color: #ddd; }
+  .panel .btns { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<h1>🛒 Полки: расчисти всё</h1>
+<div class="hud">
+  <span id="level"></span>
+  <span>Осталось товаров: <b id="left"></b></span>
+  <span id="timer"></span>
+  <span id="coins"></span>
+</div>
+<div class="shop">
+  <button onclick="buyTime()">⏱ +1 минута — 50 🪙</button>
+  <button id="rmBtn" onclick="buyRemove()">🧹 Убрать вид товара — 100 🪙</button>
+  <button onclick="buyShuffle()">🔀 Перемешать — 75 🪙</button>
+  <button onclick="togglePause()">⏸</button>
+  <button onclick="restart()">⟳</button>
+</div>
+<div id="shelves"></div>
+<div id="trayWrap"><div id="tray"></div></div>
+<div id="overlay"><div class="panel">
+  <h2 id="ovTitle"></h2><p id="ovText"></p>
+  <div class="btns" id="ovBtns"></div>
+</div></div>
+
+<script>
+'use strict';
+const EMOJI = ['🍎','🍌','🍇','🥕','🍞','🥛','🧀','🥩','🥑'];
+const TRAY_SIZE = 7;
+const rnd = k => Math.floor(Math.random() * k);
+const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = rnd(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
+const fmt = s => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+
+/* ===== Сложность по уровням ===== */
+function levelConfig(n) {
+  const types   = Math.min(5 + Math.floor((n - 1) / 7), 9);   // видов товаров: 5 → 9
+  const slots   = 15 + (n > 15 ? 5 : 0) + (n > 30 ? 5 : 0);   // мест на полках: 15 → 25
+  const time    = Math.max(120, 240 - (n - 1) * 3);           // таймер: 240с → 120с
+  const triples = Math.min(5 + n, 30);                        // всего троек на уровне
+  return { n, types, slots, cols: 5, rows: slots / 5, time, triples };
+}
+
+let cfg, shelf, tray, reserve, triplesDone, timeLeft, timerId = null, state = 'idle', paused = false, mode = 'normal';
+let coins = 0, unlocked = 1, current = 1;
+try {
+  const s = JSON.parse(localStorage.getItem('shelfMatch3Save') || '{}');
+  coins = s.coins || 0; unlocked = s.unlocked || 1; current = s.current || 1;
+} catch (e) {}
+const save = () => localStorage.setItem('shelfMatch3Save', JSON.stringify({ coins, unlocked, current }));
+
+/* ===== Построение уровня ===== */
+function startLevel(n) {
+  cfg = levelConfig(n);
+  const arr = [];
+  for (let i = 0; i < cfg.triples; i++) {
+    const t = rnd(cfg.types); arr.push(t, t, t);
+  }
+  shuffle(arr);
+  const onShelf = Math.min(cfg.slots, arr.length);
+  shelf = arr.slice(0, onShelf);
+  while (shelf.length < cfg.slots) shelf.push(null);
+  reserve = arr.slice(onShelf);
+  tray = Array(TRAY_SIZE).fill(null);
+  triplesDone = 0; timeLeft = cfg.time; mode = 'normal'; paused = false; state = 'idle';
+  document.getElementById('rmBtn').classList.remove('armed');
+  render(); updateHUD(); startTimer(); hideOverlay();
+}
+
+/* ===== Отрисовка ===== */
+function render() {
+  const sh = document.getElementById('shelves');
+  sh.innerHTML = '';
+  for (let r = 0; r < cfg.rows; r++) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    for (let c = 0; c < cfg.cols; c++) {
+      const i = r * cfg.cols + c;
+      const d = document.createElement('div');
+      d.className = 'slot';
+      d.dataset.i = i;
+      if (shelf[i] !== null) d.textContent = EMOJI[shelf[i]];
+      if (mode === 'remove') d.classList.add('removemode');
+      d.onclick = onShelfClick;
+      row.appendChild(d);
+    }
+    sh.appendChild(row);
+  }
+  const tr = document.getElementById('tray');
+  tr.innerHTML = '';
+  for (const t of tray) {
+    const d = document.createElement('div');
+    d.className = 'tslot';
+    if (t !== null) d.textContent = EMOJI[t];
+    tr.appendChild(d);
+  }
+}
+
+function remaining() {
+  let k = reserve.length;
+  for (const v of shelf) if (v !== null) k++;
+  for (const v of tray) if (v !== null) k++;
+  return k;
+}
+
+function updateHUD() {
+  document.getElementById('level').textContent = `Уровень ${cfg.n} / 50`;
+  document.getElementById('left').textContent = remaining();
+  document.getElementById('coins').textContent = `🪙 ${coins}`;
+  const t = document.getElementById('timer');
+  t.textContent = '⏱ ' + fmt(Math.max(0, timeLeft));
+  t.classList.toggle('low', timeLeft <= 15);
+  document.querySelectorAll('.shop button')[0].disabled = coins < 50;
+  document.querySelectorAll('.shop button')[2].disabled = coins < 75;
+  // в режиме «убрать» кнопку оставляем активной, чтобы можно было отменить
+  document.getElementById('rmBtn').disabled = coins < 100 && mode !== 'remove';
+}
+
+/* ===== Игровая логика ===== */
+function onShelfClick(e) {
+  if (state !== 'idle') return;
+  const i = +e.target.dataset.i;
+  if (shelf[i] === null) return;
+  if (mode === 'remove') { removeAllOf(shelf[i]); return; }
+  const free = tray.indexOf(null);
+  if (free === -1) return;
+  tray[free] = shelf[i]; shelf[i] = null;
+  checkTriple();
+  render(); updateHUD();
+  // исправлено: проигрыш, если лоток заполнился без тройки (раньше игра зависала)
+  if (state === 'idle' && !tray.includes(null) && !hasTripleInTray()) lose('Лоток заполнен!');
+}
+
+function hasTripleInTray() {
+  const cnt = {};
+  for (const v of tray) if (v !== null) cnt[v] = (cnt[v] || 0) + 1;
+  return Object.values(cnt).some(c => c >= 3);
+}
+
+function checkTriple() {
+  const seen = {};
+  for (let k = 0; k < tray.length; k++) {
+    if (tray[k] === null) continue;
+    (seen[tray[k]] = seen[tray[k]] || []).push(k);
+  }
+  for (const t in seen) {
+    if (seen[t].length >= 3) {
+      const idx = seen[t].slice(0, 3);
+      state = 'busy'; // исправлено: блокируем клики на время анимации
+      document.querySelectorAll('#tray .tslot').forEach((el, k) => {
+        if (idx.includes(k)) el.classList.add('pop');
+      });
+      setTimeout(() => {
+        for (const k of idx) tray[k] = null;
+        triplesDone++;
+        render();
+        spawnFromReserve(3); // анимация роста теперь вешается на свежий DOM
+        state = 'idle';
+        updateHUD();
+        if (isWin()) { levelComplete(); return; }
+        if (!tray.includes(null) && !hasTripleInTray()) lose('Лоток заполнен!');
+      }, 300);
+      return;
+    }
+  }
+}
+
+function isWin() {
+  return shelf.every(v => v === null) &&
+         reserve.length === 0 &&
+         tray.every(v => v === null);
+}
+
+function spawnFromReserve(count) {
+  let placed = 0;
+  while (placed < count && reserve.length) {
+    const empty = [];
+    shelf.forEach((v, i) => { if (v === null) empty.push(i); });
+    if (!empty.length) break;
+    const slot = empty[rnd(empty.length)];
+    shelf[slot] = reserve.splice(rnd(reserve.length), 1)[0];
+    document.querySelector(`.slot[data-i="${slot}"]`)?.classList.add('grow');
+    placed++;
+  }
+}
+
+/* ===== Магазин за монеты ===== */
+function buyTime() {
+  if (coins < 50 || state === 'over') return;
+  coins -= 50; timeLeft += 60; save(); updateHUD(); flashCoins();
+}
+function buyRemove() {
+  if (state === 'over') return;
+  // исправлено: отмена проверяется до проверки монет — раньше режим нельзя было выключить
+  if (mode === 'remove') {
+    mode = 'normal';
+    coins += 100; // возврат монет, если товар так и не выбрали
+    save(); updateHUD();
+    document.getElementById('rmBtn').classList.remove('armed');
+    render();
+    return;
+  }
+  if (coins < 100) return;
+  coins -= 100; save(); updateHUD(); flashCoins();
+  mode = 'remove';
+  document.getElementById('rmBtn').classList.add('armed');
+  render();
+}
+// Убирает ВСЕ копии выбранного вида: с полок, из запаса и из лотка —
+// остаток по каждому виду всегда кратен трём, уровень остаётся проходимым
+function removeAllOf(type) {
+  shelf = shelf.map(v => v === type ? null : v);
+  reserve = reserve.filter(v => v !== type);
+  tray = tray.map(v => v === type ? null : v);
+  mode = 'normal';
+  document.getElementById('rmBtn').classList.remove('armed');
+  render(); updateHUD();
+  if (isWin()) levelComplete();
+  else if (!tray.includes(null) && !hasTripleInTray()) lose('Лоток заполнен!');
+}
+function buyShuffle() {
+  if (coins < 75 || state === 'over') return;
+  coins -= 75; save(); updateHUD(); flashCoins();
+  const items = shuffle(shelf.filter(v => v !== null));
+  shelf = items; while (shelf.length < cfg.slots) shelf.push(null);
+  render();
+}
+function flashCoins() {
+  const c = document.getElementById('coins');
+  c.classList.remove('pulse'); void c.offsetWidth; c.classList.add('pulse');
+}
+
+/* ===== Таймер и экраны ===== */
+function startTimer() {
+  clearInterval(timerId);
+  timerId = setInterval(() => {
+    if (paused || state === 'over') return;
+    timeLeft--; updateHUD();
+    if (timeLeft <= 0) lose('Время вышло!');
+  }, 1000);
+}
+function lose(reason) {
+  state = 'over'; clearInterval(timerId);
+  showOverlay('💥 Поражение', `${reason} Осталось собрать: ${remaining()} товаров.`,
+    [['⟳ Повторить', () => startLevel(cfg.n)], ['К уровням', showLevelMenu]]);
+}
+function levelComplete() {
+  state = 'over'; clearInterval(timerId);
+  coins += 200; unlocked = Math.max(unlocked, Math.min(cfg.n + 1, 50)); current = cfg.n; save(); updateHUD();
+  const btns = [];
+  if (cfg.n < 50) btns.push(['Уровень ' + (cfg.n + 1) + ' →', () => { current = cfg.n + 1; startLevel(current); }]);
+  btns.push(['⟳ Ещё раз', () => startLevel(cfg.n)]);
+  btns.push(['К уровням', showLevelMenu]);
+  showOverlay('🎉 Все полки пусты!', `Собрано троек: ${triplesDone}. Награда: 200 🪙. Всего монет: ${coins}`, btns);
+}
+function togglePause() {
+  if (state === 'over') return;
+  paused = !paused;
+  if (paused) showOverlay('⏸ Пауза', 'Таймер остановлен.', [['▶ Продолжить', togglePause]]);
+  else hideOverlay();
+}
+function restart() { startLevel(cfg.n); }
+function showLevelMenu() {
+  state = 'over'; clearInterval(timerId);
+  const box = document.getElementById('ovBtns'); box.innerHTML = '';
+  document.getElementById('ovTitle').textContent = 'Выбор уровня';
+  document.getElementById('ovText').textContent = `Открыто: ${unlocked} из 50 · Монет: ${coins}`;
+  for (let i = 1; i <= unlocked; i++) {
+    const b = document.createElement('button');
+    b.textContent = i; b.onclick = () => { current = i; save(); startLevel(i); };
+    box.appendChild(b);
+  }
+  document.getElementById('overlay').classList.add('show');
+}
+function showOverlay(title, text, buttons) {
+  document.getElementById('ovTitle').textContent = title;
+  document.getElementById('ovText').textContent = text;
+  const box = document.getElementById('ovBtns'); box.innerHTML = '';
+  for (const [label, fn] of buttons) {
+    const b = document.createElement('button');
+    b.textContent = label; b.onclick = fn; box.appendChild(b);
+  }
+  document.getElementById('overlay').classList.add('show');
+}
+function hideOverlay() { document.getElementById('overlay').classList.remove('show'); }
+
+startLevel(current);
+</script>
+</body>
+</html>
